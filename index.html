@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>グラフ理論 ネットワーク ビジュアライザー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  canvas { cursor: crosshair; }
+  .algo-btn.active { background: #4f46e5; color: white; }
+</style>
+</head>
+<body class="bg-slate-100 min-h-screen font-sans">
+<div class="max-w-5xl mx-auto px-2 py-4">
+  <h1 class="text-xl font-bold text-indigo-700 text-center mb-1">🕸 グラフ理論 ネットワーク ビジュアライザー</h1>
+  <p class="text-center text-slate-400 text-xs mb-4">クリックでノード追加、ノードをクリックして別ノードをクリックでエッジ追加</p>
+
+  <div class="flex gap-3 flex-col lg:flex-row">
+    <!-- Controls -->
+    <div class="w-full lg:w-52 flex-shrink-0 space-y-3">
+      <div class="bg-white rounded-xl shadow p-3">
+        <p class="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-2">操作モード</p>
+        <div class="space-y-1.5">
+          <button onclick="setMode('add')" id="modeAdd" class="w-full bg-indigo-600 text-white text-xs py-1.5 rounded-lg font-semibold">➕ ノード追加</button>
+          <button onclick="setMode('edge')" id="modeEdge" class="w-full bg-slate-100 text-slate-600 text-xs py-1.5 rounded-lg font-semibold hover:bg-indigo-50">🔗 エッジ追加</button>
+          <button onclick="setMode('delete')" id="modeDel" class="w-full bg-slate-100 text-slate-600 text-xs py-1.5 rounded-lg font-semibold hover:bg-red-50">🗑 削除</button>
+        </div>
+        <hr class="my-2">
+        <label class="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+          <input type="checkbox" id="directedCheck" onchange="toggleDirected()" class="rounded">
+          有向グラフ
+        </label>
+        <div class="mt-2">
+          <label class="text-xs text-slate-500 block mb-1">エッジ重み</label>
+          <input id="edgeWeight" type="number" min="1" max="99" value="1" class="w-full border border-gray-200 rounded px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-300">
+        </div>
+      </div>
+
+      <div class="bg-white rounded-xl shadow p-3">
+        <p class="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-2">アルゴリズム</p>
+        <div class="space-y-1.5">
+          <button onclick="runBFS()" class="algo-btn w-full bg-slate-100 text-slate-700 text-xs py-1.5 rounded-lg font-semibold hover:bg-indigo-100">BFS 探索</button>
+          <button onclick="runDFS()" class="algo-btn w-full bg-slate-100 text-slate-700 text-xs py-1.5 rounded-lg font-semibold hover:bg-indigo-100">DFS 探索</button>
+          <button onclick="runDijkstra()" class="algo-btn w-full bg-slate-100 text-slate-700 text-xs py-1.5 rounded-lg font-semibold hover:bg-amber-100">Dijkstra 最短経路</button>
+          <button onclick="clearHighlight()" class="w-full bg-gray-100 text-gray-600 text-xs py-1.5 rounded-lg hover:bg-gray-200">ハイライト解除</button>
+        </div>
+        <p class="text-xs text-slate-400 mt-2">※ 始点ノードをクリック後に実行</p>
+      </div>
+
+      <div class="bg-white rounded-xl shadow p-3">
+        <p class="text-xs font-semibold text-slate-500 uppercase tracking-widest mb-2">サンプル</p>
+        <div class="space-y-1.5">
+          <button onclick="loadSample('simple')" class="w-full bg-sky-100 text-sky-700 text-xs py-1.5 rounded-lg hover:bg-sky-200">簡単なグラフ</button>
+          <button onclick="loadSample('konigsberg')" class="w-full bg-sky-100 text-sky-700 text-xs py-1.5 rounded-lg hover:bg-sky-200">ケーニヒスベルク</button>
+          <button onclick="loadSample('weighted')" class="w-full bg-sky-100 text-sky-700 text-xs py-1.5 rounded-lg hover:bg-sky-200">重み付きグラフ</button>
+        </div>
+        <button onclick="resetGraph()" class="w-full bg-red-100 text-red-600 text-xs py-1.5 rounded-lg hover:bg-red-200 mt-1.5">リセット</button>
+      </div>
+
+      <div id="infoBox" class="bg-white rounded-xl shadow p-3 text-xs text-slate-500"></div>
+    </div>
+
+    <!-- Canvas -->
+    <div class="flex-1 bg-white rounded-xl shadow overflow-hidden relative">
+      <canvas id="canvas" width="680" height="480"></canvas>
+      <div id="animStatus" class="absolute top-2 left-2 text-xs bg-indigo-600 text-white px-2 py-1 rounded hidden"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+function escapeHtml(str) {
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;');
+}
+
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+let nodes = [], edges = [], nodeIdCounter = 0;
+let mode = 'add';
+let edgeStart = null;
+let directed = false;
+let highlightNodes = [], highlightEdges = [], shortestPath = [];
+let animTimer = null;
+let selectedStart = null;
+
+function setMode(m) {
+  mode = m; edgeStart = null;
+  ['add','edge','delete'].forEach(x => {
+    const btn = document.getElementById('mode'+x.charAt(0).toUpperCase()+x.slice(1));
+    if(btn) btn.className = 'w-full text-xs py-1.5 rounded-lg font-semibold ' +
+      (x===m ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-indigo-50');
+  });
+  render();
+}
+
+function toggleDirected() { directed = document.getElementById('directedCheck').checked; render(); }
+
+function getNode(x,y) {
+  return nodes.find(n => Math.hypot(x-n.x, y-n.y) < 20);
+}
+
+canvas.addEventListener('click', e => {
+  const rect = canvas.getBoundingClientRect();
+  const sx = canvas.width/rect.width, sy = canvas.height/rect.height;
+  const x = (e.clientX-rect.left)*sx, y = (e.clientY-rect.top)*sy;
+  const hit = getNode(x,y);
+
+  if(mode === 'add') {
+    if(hit) { selectedStart = hit; render(); return; }
+    nodes.push({ id: nodeIdCounter++, x: Math.round(x), y: Math.round(y), label: String.fromCharCode(65 + nodes.length % 26) });
+    render();
+  } else if(mode === 'edge') {
+    if(!hit) return;
+    if(!edgeStart) { edgeStart = hit; render(); return; }
+    if(edgeStart.id !== hit.id) {
+      const w = parseInt(document.getElementById('edgeWeight').value)||1;
+      edges.push({ from: edgeStart.id, to: hit.id, weight: w });
+    }
+    edgeStart = null; render();
+  } else if(mode === 'delete') {
+    if(hit) {
+      nodes = nodes.filter(n=>n.id!==hit.id);
+      edges = edges.filter(e=>e.from!==hit.id&&e.to!==hit.id);
+    } else {
+      // find nearest edge
+      let minD=15, delEdge=null;
+      edges.forEach(edge => {
+        const fn=nodes.find(n=>n.id===edge.from), tn=nodes.find(n=>n.id===edge.to);
+        if(!fn||!tn) return;
+        const d = pointLineDistance(x,y,fn.x,fn.y,tn.x,tn.y);
+        if(d<minD){minD=d;delEdge=edge;}
+      });
+      if(delEdge) edges=edges.filter(e=>e!==delEdge);
+    }
+    render();
+  }
+  if(hit) { selectedStart = hit; }
+});
+
+function pointLineDistance(px,py,x1,y1,x2,y2) {
+  const dx=x2-x1, dy=y2-y1;
+  if(dx===0&&dy===0) return Math.hypot(px-x1,py-y1);
+  const t=Math.max(0,Math.min(1,((px-x1)*dx+(py-y1)*dy)/(dx*dx+dy*dy)));
+  return Math.hypot(px-(x1+t*dx), py-(y1+t*dy));
+}
+
+function getNeighbors(nodeId) {
+  const nbrs = [];
+  edges.forEach(e => {
+    if(e.from===nodeId) nbrs.push({id:e.to, w:e.weight});
+    if(!directed && e.to===nodeId) nbrs.push({id:e.from, w:e.weight});
+  });
+  return nbrs;
+}
+
+function runBFS() {
+  if(!selectedStart) { alert('始点ノードをクリックして選択してください'); return; }
+  clearHighlight();
+  const visited=[], order=[], queue=[selectedStart.id];
+  const seen=new Set([selectedStart.id]);
+  while(queue.length){
+    const id=queue.shift(); order.push(id);
+    getNeighbors(id).forEach(nb=>{if(!seen.has(nb.id)){seen.add(nb.id);queue.push(nb.id);}});
+  }
+  animateOrder(order, 'BFS');
+}
+
+function runDFS() {
+  if(!selectedStart) { alert('始点ノードをクリックして選択してください'); return; }
+  clearHighlight();
+  const order=[], seen=new Set();
+  function dfs(id){ if(seen.has(id)) return; seen.add(id); order.push(id); getNeighbors(id).forEach(nb=>dfs(nb.id)); }
+  dfs(selectedStart.id);
+  animateOrder(order, 'DFS');
+}
+
+function animateOrder(order, label) {
+  if(animTimer) clearInterval(animTimer);
+  let i=0;
+  document.getElementById('animStatus').classList.remove('hidden');
+  animTimer = setInterval(()=>{
+    if(i>=order.length){ clearInterval(animTimer); document.getElementById('animStatus').classList.add('hidden'); return; }
+    highlightNodes.push(order[i]);
+    document.getElementById('animStatus').textContent = `${label}: ${order.slice(0,i+1).map(id=>(nodes.find(n=>n.id===id)||{label:'?'}).label).join(' → ')}`;
+    render(); i++;
+  }, 600);
+}
+
+function runDijkstra() {
+  if(!selectedStart) { alert('始点ノードをクリックして選択してください'); return; }
+  if(nodes.length < 2) { alert('ノードが2個以上必要です'); return; }
+  clearHighlight();
+  const dist={}, prev={}, unvisited=new Set(nodes.map(n=>n.id));
+  nodes.forEach(n=>dist[n.id]=Infinity);
+  dist[selectedStart.id]=0;
+  while(unvisited.size){
+    let u=null;
+    unvisited.forEach(id=>{if(u===null||dist[id]<dist[u])u=id;});
+    unvisited.delete(u);
+    getNeighbors(u).forEach(nb=>{
+      if(!unvisited.has(nb.id)) return;
+      const alt=dist[u]+nb.w;
+      if(alt<dist[nb.id]){dist[nb.id]=alt;prev[nb.id]=u;}
+    });
+  }
+  // highlight shortest to farthest reachable
+  const reachable=nodes.filter(n=>dist[n.id]<Infinity&&n.id!==selectedStart.id);
+  if(reachable.length===0){alert('到達可能なノードがありません');return;}
+  reachable.sort((a,b)=>dist[b.id]-dist[a.id]);
+  const target=reachable[0];
+  const path=[]; let cur=target.id;
+  while(cur!==undefined){path.unshift(cur);cur=prev[cur];}
+  shortestPath=path;
+  highlightNodes=path;
+  const info=document.getElementById('infoBox');
+  const pathStr=path.map(id=>(nodes.find(n=>n.id===id)||{label:'?'}).label).join(' → ');
+  info.innerHTML='<b>最短経路:</b><br>' + escapeHtml(pathStr) + '<br>距離: ' + dist[target.id];
+  render();
+}
+
+function clearHighlight() {
+  if(animTimer) clearInterval(animTimer);
+  highlightNodes=[]; shortestPath=[]; highlightEdges=[];
+  document.getElementById('animStatus').classList.add('hidden');
+  document.getElementById('infoBox').innerHTML='';
+  render();
+}
+
+function render() {
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  // grid
+  ctx.strokeStyle='#f1f5f9'; ctx.lineWidth=1;
+  for(let x=0;x<canvas.width;x+=30){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,canvas.height);ctx.stroke();}
+  for(let y=0;y<canvas.height;y+=30){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(canvas.width,y);ctx.stroke();}
+
+  // edges
+  edges.forEach(edge=>{
+    const fn=nodes.find(n=>n.id===edge.from), tn=nodes.find(n=>n.id===edge.to);
+    if(!fn||!tn) return;
+    const isPath=shortestPath.length>0&&shortestPath.includes(fn.id)&&shortestPath.includes(tn.id)&&
+      Math.abs(shortestPath.indexOf(fn.id)-shortestPath.indexOf(tn.id))===1;
+    ctx.strokeStyle=isPath?'#f59e0b':'#cbd5e1';
+    ctx.lineWidth=isPath?3:1.5;
+    ctx.beginPath(); ctx.moveTo(fn.x,fn.y); ctx.lineTo(tn.x,tn.y); ctx.stroke();
+    // weight
+    if(edge.weight!==1){
+      ctx.fillStyle='#64748b'; ctx.font='10px sans-serif'; ctx.textAlign='center';
+      ctx.fillText(edge.weight,(fn.x+tn.x)/2,(fn.y+tn.y)/2-6);
+    }
+    // arrow
+    if(directed){
+      const angle=Math.atan2(tn.y-fn.y,tn.x-fn.x);
+      const ax=tn.x-22*Math.cos(angle), ay=tn.y-22*Math.sin(angle);
+      ctx.fillStyle=isPath?'#f59e0b':'#94a3b8';
+      ctx.beginPath();
+      ctx.moveTo(ax,ay);
+      ctx.lineTo(ax-10*Math.cos(angle-0.4),ay-10*Math.sin(angle-0.4));
+      ctx.lineTo(ax-10*Math.cos(angle+0.4),ay-10*Math.sin(angle+0.4));
+      ctx.closePath(); ctx.fill();
+    }
+  });
+
+  // edge start indicator
+  if(edgeStart){
+    ctx.strokeStyle='#a5b4fc'; ctx.lineWidth=2; ctx.setLineDash([4,3]);
+    ctx.beginPath(); ctx.arc(edgeStart.x,edgeStart.y,24,0,Math.PI*2); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // nodes
+  nodes.forEach(node=>{
+    const idx=highlightNodes.indexOf(node.id);
+    const isHighlighted=idx>=0;
+    const isStart=selectedStart&&node.id===selectedStart.id;
+    const isPathNode=shortestPath.includes(node.id);
+
+    let fill='#e0e7ff', stroke='#6366f1';
+    if(isPathNode){fill='#fef3c7';stroke='#f59e0b';}
+    if(isHighlighted){fill='#dcfce7';stroke='#16a34a';}
+    if(isStart){fill='#fce7f3';stroke='#ec4899';}
+
+    ctx.fillStyle=fill; ctx.strokeStyle=stroke; ctx.lineWidth=2.5;
+    ctx.beginPath(); ctx.arc(node.x,node.y,18,0,Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle='#1e293b'; ctx.font='bold 12px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(node.label||'?', node.x, node.y);
+    if(isHighlighted&&idx>=0){
+      ctx.fillStyle='#16a34a'; ctx.font='bold 10px sans-serif';
+      ctx.fillText(idx+1, node.x+14, node.y-14);
+    }
+  });
+}
+
+function resetGraph() { nodes=[]; edges=[]; nodeIdCounter=0; selectedStart=null; clearHighlight(); }
+
+function loadSample(type) {
+  resetGraph();
+  if(type==='simple'){
+    const labels='ABCDE'.split('');
+    const pos=[[150,100],[350,80],[500,200],[350,340],[150,280]];
+    labels.forEach((l,i)=>{nodes.push({id:nodeIdCounter++,x:pos[i][0],y:pos[i][1],label:l});});
+    edges=[{from:0,to:1,weight:1},{from:1,to:2,weight:1},{from:2,to:3,weight:1},{from:3,to:4,weight:1},{from:4,to:0,weight:1},{from:1,to:3,weight:1}];
+  } else if(type==='konigsberg'){
+    // 4 land masses
+    const pos=[[200,240],[400,140],[400,340],[600,240]];
+    'ABCD'.split('').forEach((l,i)=>nodes.push({id:nodeIdCounter++,x:pos[i][0],y:pos[i][1],label:l}));
+    // 7 bridges (multi-edges simplified)
+    edges=[{from:0,to:1,weight:1},{from:0,to:1,weight:1},{from:0,to:2,weight:1},{from:0,to:2,weight:1},{from:0,to:3,weight:1},{from:1,to:3,weight:1},{from:2,to:3,weight:1}];
+    document.getElementById('infoBox').innerHTML='<b>ケーニヒスベルクの橋問題</b><br>全橋を一度ずつ渡れる経路は存在しない（奇数次数ノードが3以上）';
+  } else if(type==='weighted'){
+    const pos=[[100,200],[280,100],[280,300],[460,200],[600,100],[600,300]];
+    'ABCDEF'.split('').forEach((l,i)=>nodes.push({id:nodeIdCounter++,x:pos[i][0],y:pos[i][1],label:l}));
+    edges=[{from:0,to:1,weight:4},{from:0,to:2,weight:2},{from:1,to:2,weight:1},{from:1,to:3,weight:5},{from:2,to:3,weight:8},{from:2,to:4,weight:10},{from:3,to:4,weight:2},{from:3,to:5,weight:6},{from:4,to:5,weight:3}];
+  }
+  selectedStart=nodes[0];
+  render();
+}
+
+loadSample('simple');
+setMode('add');
+</script>
+</body>
+</html>
